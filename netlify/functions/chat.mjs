@@ -1,51 +1,111 @@
-// Netlify Function: Trustora AI educational support assistant.
-export const handler = async (event) => {
-  const headers = { 'Content-Type': 'application/json; charset=utf-8' };
-  const json = (statusCode, payload) => ({ statusCode, headers, body: JSON.stringify(payload) });
 
-  if (event.httpMethod !== 'POST') return json(405, { error: 'Method not allowed' });
-  if (!process.env.OPENAI_API_KEY) {
-    return json(503, { error: 'AI support is not configured yet. Please contact Trustora by email.' });
+export default async (req) => {
+  const headers = {
+    "Content-Type": "application/json",
+  };
+
+  if (req.method !== "POST") {
+    return new Response(
+      JSON.stringify({ error: "Method not allowed" }),
+      { status: 405, headers }
+    );
   }
 
   try {
-    const body = JSON.parse(event.body || '{}');
-    const message = String(body.message || '').trim();
-    const history = Array.isArray(body.history) ? body.history.slice(-8) : [];
-    if (!message || message.length > 1500) {
-      return json(400, { error: 'Please enter a message under 1,500 characters.' });
+    const apiKey = Netlify.env.get("OPENAI_API_KEY");
+
+    if (!apiKey) {
+      return new Response(
+        JSON.stringify({ error: "AI service is not configured." }),
+        { status: 500, headers }
+      );
     }
 
-    const input = history
-      .filter((item) => ['user', 'assistant'].includes(item.role) && typeof item.content === 'string')
-      .map((item) => ({ role: item.role, content: item.content.slice(0, 1500) }));
-    input.push({ role: 'user', content: message });
+    const body = await req.json();
+    const message = String(body.message || "").trim();
 
-    const upstream = await fetch('https://api.openai.com/v1/responses', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        model: 'gpt-4.1-mini',
-        instructions: 'You are Trustora’s AI educational support assistant. Be friendly and concise. Explain general insurance terminology and how consumers can find official information. Trustora is not currently a licensed insurance company, carrier, or agency. Never provide, calculate, or promise quotes, premiums, coverage recommendations, policy applications, policy changes, claim decisions, or insurance sales. Do not collect sensitive personal information, policy numbers, medical records, payment data, Social Security numbers, passwords, or identity documents. For buying insurance, personalized advice, claims, or account-specific help, tell the visitor to contact their current insurer or a properly licensed insurance professional. For Trustora inquiries, direct them to hamimul66@gmail.com or the Contact/Support page. Clearly say you are an AI assistant, not a human or licensed agent. Do not imply Trustora has a physical office address unless supplied by the site owner.',
-        input
-      })
-    });
-
-    const data = await upstream.json().catch(() => ({}));
-    if (!upstream.ok) {
-      return json(502, { error: 'AI support is temporarily unavailable. Please use the Contact page.' });
+    if (!message || message.length > 4000) {
+      return new Response(
+        JSON.stringify({ error: "Please enter a valid message." }),
+        { status: 400, headers }
+      );
     }
-    const reply = (data.output || [])
-      .flatMap((item) => item.content || [])
-      .filter((item) => item.type === 'output_text')
-      .map((item) => item.text)
-      .join('\n')
-      .trim();
-    return json(200, { reply: reply || 'I could not prepare a reply. Please contact us through the Contact page.' });
+
+    const history = Array.isArray(body.history)
+      ? body.history.slice(-10).map((item) => ({
+          role: item.role === "assistant" ? "assistant" : "user",
+          content: String(item.content || "").slice(0, 2000),
+        }))
+      : [];
+
+    const instructions = `
+You are the official AI customer support assistant
+for Trustora, an insurance-focused agency website
+serving customers interested in California, USA.
+
+Your responsibilities:
+1. Answer customer questions politely and professionally.
+2. Explain general insurance concepts.
+3. Help customers understand available insurance options.
+4. Encourage customers to contact the Trustora office
+   for detailed information.
+5. Never invent prices, policies, coverage or contact details.
+6. Never claim Trustora is a licensed insurance company
+   or agency. Its licensing status is pending.
+7. Do not issue insurance policies or guarantee coverage.
+8. Never provide binding insurance quotes.
+9. If you do not know something, ask customers to contact
+   the Trustora office.
+10. Keep answers clear, friendly and concise.
+
+You can communicate in English or Bengali depending
+on the customer's language.
+`;
+
+    const response = await fetch(
+      "https://api.openai.com/v1/responses",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          instructions,
+          input: [
+            ...history,
+            { role: "user", content: message },
+          ],
+          max_output_tokens: 500,
+        }),
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      console.error("OpenAI API error:", data);
+      return new Response(
+        JSON.stringify({ error: "AI service temporarily unavailable." }),
+        { status: 502, headers }
+      );
+    }
+
+    const reply = data.output_text ||
+      "Sorry, I could not generate a response.";
+
+    return new Response(
+      JSON.stringify({ reply }),
+      { status: 200, headers }
+    );
+
   } catch (error) {
-    return json(500, { error: 'AI support is temporarily unavailable. Please contact us by email.' });
+    console.error("Chat function error:", error);
+
+    return new Response(
+      JSON.stringify({ error: "Something went wrong. Please try again." }),
+      { status: 500, headers }
+    );
   }
 };
